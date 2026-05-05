@@ -265,6 +265,40 @@ def prepare_ml_matrix(df_features: pd.DataFrame) -> np.ndarray:
     return np.asarray(X.astype(np.float64), dtype=np.float64)
 
 
+def find_elbow_threshold(scores_series: pd.Series) -> float:
+    """
+    Data-driven threshold via elbow method on the sorted score curve.
+
+    Steps:
+    - drop NaNs, sort ascending, convert to numpy
+    - normalize x (indices) and y (scores) each to [0, 1]
+    - compute perpendicular distance to the (0,0)->(1,1) line:
+      |x - y| / sqrt(2)
+    - return the original (un-normalized) score at maximum distance
+    """
+    s = scores_series.dropna().sort_values(kind="mergesort")
+    scores = np.asarray(s.to_numpy(), dtype=np.float64)
+    if scores.size == 0:
+        raise ValueError("Cannot compute elbow threshold: no non-NaN scores provided.")
+    if scores.size == 1:
+        return float(scores[0])
+
+    n = scores.size
+    x_coords = np.linspace(0.0, 1.0, n, dtype=np.float64)
+
+    y_min = float(scores.min())
+    y_max = float(scores.max())
+    y_range = y_max - y_min
+    if y_range == 0.0:
+        y_coords = np.zeros(n, dtype=np.float64)
+    else:
+        y_coords = (scores - y_min) / y_range
+
+    distances = np.abs(x_coords - y_coords) / np.sqrt(2.0)
+    elbow_idx = int(np.argmax(distances))
+    return float(scores[elbow_idx])
+
+
 def main() -> None:
     default_dir = Path(__file__).resolve().parent / "bareilly mathura"
     data_dir = Path(os.environ.get("SMART_METER_DATA_DIR", default_dir))
@@ -317,7 +351,9 @@ def main() -> None:
     )
     model.fit(X_scaled)
     df_features["anomaly_score"] = model.decision_function(X_scaled)
-    anomaly_threshold = float(df_features["anomaly_score"].quantile(0.05))
+    anomaly_threshold = find_elbow_threshold(df_features["anomaly_score"])
+    print()
+    print(f"=== Elbow threshold (computed) === {anomaly_threshold}")
     df_features["is_suspicious"] = df_features["anomaly_score"] < anomaly_threshold
 
     artifacts_dir = Path(__file__).resolve().parent / "artifacts"
@@ -337,10 +373,14 @@ def main() -> None:
 
     print()
     print("=== Step 4: Anomaly Threshold ===")
-    print(f"5th percentile threshold (bottom 5%, saved as anomaly_threshold): {anomaly_threshold}")
+    print(f"Elbow-derived threshold (saved as anomaly_threshold): {anomaly_threshold}")
     print()
-    print("is_suspicious value counts (True = suspicious, False = normal):")
-    print(df_features["is_suspicious"].value_counts())
+    n_total = int(len(df_features))
+    n_suspicious = int(df_features["is_suspicious"].sum())
+    n_normal = n_total - n_suspicious
+    pct_below = (n_suspicious / n_total * 100.0) if n_total else 0.0
+    print(f"Total windows: {n_total} | normal: {n_normal} | suspicious: {n_suspicious}")
+    print(f"Percent below natural elbow threshold: {pct_below:.6f}%")
 
     sanity_check_cols = [
         "decoupling_score",
@@ -357,7 +397,7 @@ def main() -> None:
     print("=" * 72)
     print("  Step 4.2: Feature comparison sanity check (mean by is_suspicious)")
     print("=" * 72)
-    print("  False = normal windows   |   True = suspicious (bottom 5% anomaly_score)")
+    print("  False = normal windows   |   True = suspicious (anomaly_score < elbow-derived threshold)")
     print()
 
     normal_mean = feature_comparison.loc[False]
